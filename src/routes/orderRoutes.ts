@@ -1,6 +1,5 @@
 import express from 'express';
 import { 
-    createOrder, 
     getOrders, 
     createRazorpayOrder, 
     verifyPayment, 
@@ -14,7 +13,6 @@ import { orderCreateSchema, verifyPaymentSchema, updateOrderStatusSchema } from 
 
 const router = express.Router();
 
-router.post('/', protect, validate(orderCreateSchema), createOrder);
 router.get('/', protect, admin, getOrders);
 router.get('/my-orders', protect, getUserOrders);
 router.post('/razorpay/order', protect, validate(orderCreateSchema), createRazorpayOrder);

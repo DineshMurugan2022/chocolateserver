@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
-import { config } from './config.js';
+import { config, isOriginAllowed } from './config.js';
 import productRoutes from './routes/productRoutes.js';
 import categoryRoutes from './routes/categoryRoutes.js';
 import authRoutes from './routes/authRoutes.js';
@@ -14,7 +14,7 @@ import workshopRoutes from './routes/workshopRoutes.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './utils/swagger.js';
-import { connectRedis, incr, decr, hIncrBy, hGetAll, disconnectRedis } from './utils/cache.js';
+import { connectRedis, hIncrBy, disconnectRedis } from './utils/cache.js';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { logger } from './utils/logger.js';
@@ -28,16 +28,7 @@ app.set('trust proxy', 1); // Trust first proxy (Render/Vercel)
 const httpServer = createServer(app);
 const corsOptions: cors.CorsOptions = {
   origin: (origin, callback) => {
-    // Allow requests with no origin (like mobile apps or curl requests)
-    const normalizedOrigin = origin ? origin.replace(/\/$/, '') : '';
-    const isAllowed = !origin || 
-                     config.allowed_origins.includes(normalizedOrigin) || 
-                     config.node_env === 'development' ||
-                     normalizedOrigin.endsWith('vercel.app') || // Fail-safe for Vercel
-                     normalizedOrigin === 'https://british-chocolate.com' || // Fail-safe for production domain
-                     normalizedOrigin === 'https://www.british-chocolate.com'; // www variant
-    
-    if (isAllowed) {
+    if (isOriginAllowed(origin)) {
       callback(null, true);
     } else {
       logger.warn(`CORS blocked for origin: ${origin}. Allowed origins: ${config.allowed_origins.join(', ')}`);
@@ -49,11 +40,9 @@ const corsOptions: cors.CorsOptions = {
   allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept"]
 };
 
-// Initialize Socket.io with robust CORS
-// origin: true mirrors the request Origin header — safe, standard, and avoids any matching bugs
 const io = new Server(httpServer, {
   cors: {
-    origin: true,
+    origin: (origin, callback) => callback(null, isOriginAllowed(origin)),
     credentials: true,
     methods: ["GET", "POST"]
   }
@@ -66,19 +55,21 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
+      scriptSrc: ["'self'", "https://checkout.razorpay.com"],
       styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
       fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
       imgSrc: ["'self'", "data:", "https://images.unsplash.com", "https://res.cloudinary.com"],
-      connectSrc: ["'self'", "ws:", "wss:", "http://localhost:5000", ...config.allowed_origins],
+      connectSrc: ["'self'", "ws:", "wss:", "http://localhost:5000", "https://api.razorpay.com", ...config.allowed_origins],
     },
   },
+  referrerPolicy: { policy: "strict-origin-when-cross-origin" },
   crossOriginResourcePolicy: { policy: "cross-origin" }
 }));
 
 app.use(cors(corsOptions));
 app.use(cookieParser());
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
+app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
 // Rate Limiting
 const limiter = rateLimit({
@@ -89,13 +80,21 @@ const limiter = rateLimit({
   message: { message: 'Too many requests from this IP' }
 });
 
+const formLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 15,
+  skip: () => config.node_env === 'test',
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { message: 'Too many submissions. Please try again later.' }
+});
+
 const socketProducts = new Map<string, Set<string>>();
 
-io.on('connection', async (socket) => {
-  const currentTotal = await incr('viewer_count');
-  io.emit('updateViewerCount', currentTotal);
-  console.log('Client connected:', socket.id, 'Total viewers:', currentTotal);
-  
+io.on('connection', (socket) => {
+  // shortcut: single-process socket count; switch to per-socket Redis TTL keys when scaling horizontally
+  io.emit('updateViewerCount', io.engine.clientsCount);
+
   socket.on('joinProduct', async (productId) => {
     socket.join(`product:${productId}`);
     const joined = socketProducts.get(socket.id) || new Set<string>();
@@ -108,11 +107,8 @@ io.on('connection', async (socket) => {
   });
 
   socket.on('disconnect', async () => {
-    // 1. Decrement Global Viewers
-    const currentTotal = await decr('viewer_count');
-    io.emit('updateViewerCount', currentTotal);
+    io.emit('updateViewerCount', io.engine.clientsCount);
 
-    // 2. Decrement Product Viewers for all joined products
     const joined = socketProducts.get(socket.id);
     if (joined) {
       for (const productId of joined) {
@@ -121,8 +117,6 @@ io.on('connection', async (socket) => {
       }
       socketProducts.delete(socket.id);
     }
-    
-    console.log('Client disconnected:', socket.id, 'Active viewers:', currentTotal);
   });
 });
 
@@ -139,8 +133,8 @@ app.get('/health', (req, res) => {
   });
 });
 
-app.use('/api/contact', contactRoutes);
-app.use('/api/inquiry', inquiryRoutes);
+app.use('/api/contact', formLimiter, contactRoutes);
+app.use('/api/inquiry', formLimiter, inquiryRoutes);
 
 // DB Readiness Guard — return 503 instead of 500 when MongoDB is not connected
 app.use((req, res, next) => {
@@ -158,15 +152,17 @@ app.use('/api/categories', categoryRoutes);
 app.use('/api/orders', orderRoutes);
 app.use('/api/wishlist', wishlistRoutes);
 app.use('/api/reviews', reviewRoutes);
-app.use('/api/workshop', workshopRoutes);
+app.use('/api/workshop', formLimiter, workshopRoutes);
 
-// Swagger Documentation
-app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+// Swagger Documentation (disabled in production)
+if (config.node_env !== 'production') {
+  app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+}
 
-// Centralized Error Handling - ensure CORS is still present
+// Centralized Error Handling - ensure CORS is only reflected for allowed origins
 app.use((err: any, req: any, res: any, next: any) => {
   const origin = req.headers.origin;
-  if (origin) {
+  if (origin && isOriginAllowed(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
@@ -185,7 +181,7 @@ const startServer = async () => {
   try {
     await mongoose.connect(config.mongodb_uri, {
       serverSelectionTimeoutMS: 10000,
-      family: 4 
+      family: 4
     });
     logger.info('Connected to MongoDB');
 
@@ -200,7 +196,11 @@ const startServer = async () => {
   }
 };
 
-startServer();
+export { app };
+
+if (config.node_env !== 'test') {
+  startServer();
+}
 
 // Graceful shutdown
 const gracefulShutdown = () => {

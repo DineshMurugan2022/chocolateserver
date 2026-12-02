@@ -1,7 +1,8 @@
 import mongoose, { Document, Schema, Types } from 'mongoose';
 
 export interface IOrderItem {
-  product: Types.ObjectId;
+  product?: Types.ObjectId;
+  subscriptionTier?: 'bronze' | 'silver' | 'gold';
   name: string;
   price: number;
   quantity: number;
@@ -31,7 +32,12 @@ const OrderItemSchema = new mongoose.Schema({
   product: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Product',
-    required: true
+    required: false
+  },
+  subscriptionTier: {
+    type: String,
+    enum: ['bronze', 'silver', 'gold'],
+    required: false
   },
   name: { type: String, required: true },
   price: { type: Number, required: true },

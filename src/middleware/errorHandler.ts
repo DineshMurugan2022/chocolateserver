@@ -4,6 +4,8 @@ import { config } from '../config.js';
 import { logger } from '../utils/logger.js';
 import { ZodError } from 'zod';
 
+type ValidationDetail = { path: string; message: string };
+
 export const errorHandler = (
   err: Error | AppError,
   req: Request,
@@ -11,8 +13,8 @@ export const errorHandler = (
   _next: NextFunction
 ) => {
   let statusCode = 500;
-  let message = 'Something went wrong!';
-  let details: any = undefined;
+  let message = 'Internal server error';
+  let details: ValidationDetail[] | undefined;
 
   if (err instanceof AppError) {
     statusCode = err.statusCode;
@@ -21,7 +23,7 @@ export const errorHandler = (
     statusCode = 400;
     message = 'Validation failed';
     details = err.issues.map((e) => ({ path: e.path.join('.'), message: e.message }));
-  } else if (err instanceof Error) {
+  } else if (err instanceof Error && config.node_env !== 'production') {
     message = err.message;
   }
 
@@ -30,6 +32,7 @@ export const errorHandler = (
   res.status(statusCode).json({
     status: 'error',
     message,
+    ...(details && { details }),
     ...(config.node_env === 'development' && { stack: err.stack }),
   });
 };

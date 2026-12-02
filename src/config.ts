@@ -31,12 +31,24 @@ const envSchema = z.object({
 const env = envSchema.parse(process.env);
 
 if (env.NODE_ENV === 'production' && env.JWT_SECRET === 'secret_at_least_8_chars') {
-  console.warn('JWT_SECRET is using the default value in production. Set a strong secret in the environment.');
+  throw new Error('JWT_SECRET must be set to a strong secret in production.');
 }
 
 const allowedOrigins = env.CLIENT_URL
   ? env.CLIENT_URL.split(',').map(url => url.trim().replace(/\/$/, ''))
   : ['http://localhost:5173'];
+
+export const isOriginAllowed = (origin?: string): boolean => {
+  if (!origin) return true;
+  const normalized = origin.replace(/\/$/, '');
+  return (
+    allowedOrigins.includes(normalized) ||
+    env.NODE_ENV === 'development' ||
+    normalized.endsWith('.vercel.app') ||
+    normalized === 'https://british-chocolate.com' ||
+    normalized === 'https://www.british-chocolate.com'
+  );
+};
 
 export const config = {
   port: parseInt(env.PORT, 10),

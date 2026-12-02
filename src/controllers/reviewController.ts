@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import Review from '../models/Review.js';
 import Product from '../models/Product.js';
 import Order from '../models/Order.js';
@@ -18,24 +19,24 @@ export const addReview = async (
     if (!userId) {
       return res.status(401).json({ message: 'Authentication required' });
     }
+    if (!mongoose.Types.ObjectId.isValid(productId)) {
+      return res.status(400).json({ message: 'Invalid Product ID format' });
+    }
 
-    // Check if product exists
     const product = await Product.findById(productId);
     if (!product) {
       return res.status(404).json({ message: 'Product not found' });
     }
 
-    // Check if user already reviewed
     const existingReview = await Review.findOne({ user: userId, product: productId });
     if (existingReview) {
       return res.status(400).json({ message: 'You have already reviewed this product' });
     }
 
-    // Check for verified purchase (if user has a 'paid' order containing this product)
     const hasPurchased = await Order.findOne({
       user: userId,
       status: 'paid',
-      'items.product': productId
+      'items.product': productId,
     });
 
     const review = new Review({
@@ -43,19 +44,28 @@ export const addReview = async (
       product: productId,
       rating,
       comment,
-      isVerified: !!hasPurchased
+      isVerified: !!hasPurchased,
     });
 
     await review.save();
 
-    // Update Product Rating
-    const reviews = await Review.find({ product: productId });
-    const numReviews = reviews.length;
-    const avgRating = reviews.reduce((acc, item) => item.rating + acc, 0) / numReviews;
+    const [stats] = await Review.aggregate([
+      { $match: { product: product._id } },
+      {
+        $group: {
+          _id: '$product',
+          numReviews: { $sum: 1 },
+          avgRating: { $avg: '$rating' },
+        },
+      },
+    ]);
 
-    product.rating = parseFloat(avgRating.toFixed(1));
-    product.reviews = numReviews;
-    await product.save();
+    if (stats) {
+      await Product.findByIdAndUpdate(product._id, {
+        rating: parseFloat(stats.avgRating.toFixed(1)),
+        reviews: stats.numReviews,
+      });
+    }
 
     res.status(201).json(review);
   } catch (error: unknown) {
@@ -66,11 +76,14 @@ export const addReview = async (
 
 export const getProductReviews = async (req: Request<{ productId: string }>, res: Response) => {
   try {
-    const productId = req.params.productId;
+    const { productId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(productId)) {
+      return res.status(400).json({ message: 'Invalid Product ID format' });
+    }
     const reviews = await Review.find({ product: productId })
       .populate('user', 'name')
       .sort({ createdAt: -1 });
-    
+
     res.json(reviews);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Unknown error';

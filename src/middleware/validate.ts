@@ -1,24 +1,28 @@
 import type { Request, Response, NextFunction } from 'express';
-import { z, ZodError } from 'zod';
+import { type ZodTypeAny, ZodError } from 'zod';
 import { logger } from '../utils/logger.js';
 
-export const validate = (schema: any) => {
+export const validate = (schema: ZodTypeAny) => {
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
-      await schema.parseAsync({
+      const parsed = (await schema.parseAsync({
         body: req.body,
         query: req.query,
         params: req.params,
-      });
+      })) as { body?: unknown };
+
+      if (parsed && typeof parsed === 'object' && parsed.body !== undefined) {
+        req.body = parsed.body;
+      }
+
       next();
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (error instanceof ZodError) {
-        const issues = error.issues || (error as any).errors || [];
-        logger.warn(`Validation failed: ${req.method} ${req.path}`, { issues });
+        logger.warn(`Validation failed: ${req.method} ${req.path}`, { issues: error.issues });
         return res.status(400).json({
           status: 'error',
           message: 'Validation failed',
-          details: issues.map((e: any) => ({ path: e.path.join('.'), message: e.message }))
+          details: error.issues.map((e) => ({ path: e.path.join('.'), message: e.message })),
         });
       }
       next(error);

@@ -9,11 +9,16 @@ const shippingAddressSchema = z.object({
   postalCode: z.string().min(5, 'Invalid postal code'),
 });
 
-const cartItemSchema = z.object({
-  product: z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid Product ID'),
-  quantity: z.number().int().positive().optional().default(1),
-  name: z.string().optional(),
-});
+const cartItemSchema = z
+  .object({
+    product: z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid Product ID').optional(),
+    subscriptionTier: z.enum(['bronze', 'silver', 'gold']).optional(),
+    quantity: z.number().int().positive().optional().default(1),
+    name: z.string().optional(),
+  })
+  .refine((item) => Boolean(item.product || item.subscriptionTier), {
+    message: 'Each order item must specify a valid product or subscription tier',
+  });
 
 export const orderCreateSchema = z.object({
   body: z.object({

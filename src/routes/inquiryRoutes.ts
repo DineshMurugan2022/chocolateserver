@@ -1,9 +1,8 @@
 import express from 'express';
-import nodemailer from 'nodemailer';
 import { z } from 'zod';
-import { config } from '../config.js';
 import { validate } from '../middleware/validate.js';
 import { logger } from '../utils/logger.js';
+import { escapeHtml, sendEmailOrLogDev } from '../utils/mailer.js';
 
 const router = express.Router();
 
@@ -23,85 +22,45 @@ router.post('/', validate(inquirySchema), async (req, res, next) => {
   const { fullName, phone, email, giftingType, location, budget, details } = req.body;
 
   try {
-    if (!config.smtp.host || !config.smtp.user || !config.smtp.pass) {
-      logger.warn('SMTP credentials are not fully configured. Logging email details instead:');
-      logger.info(`--- INQUIRY FORM SUBMISSION ---
-To: sales@british-chocolate.com
-From: ${email}
-Name: ${fullName}
-Phone: ${phone}
-Gifting Method: ${giftingType}
-Location: ${location || 'N/A'}
-Budget: ${budget || 'N/A'}
-Story/Details: ${details || 'N/A'}
----------------------------------`);
-      
-      res.status(200).json({
-        status: 'success',
-        message: 'Inquiry received successfully (logged in development mode)',
-      });
-      return;
-    }
+    const safeName = escapeHtml(fullName);
+    const safePhone = escapeHtml(phone);
+    const safeEmail = escapeHtml(email);
+    const safeGifting = escapeHtml(giftingType);
+    const safeLocation = escapeHtml(location || 'N/A');
+    const safeBudget = escapeHtml(budget || 'N/A');
+    const safeDetails = details ? escapeHtml(details).replace(/\n/g, '<br />') : 'N/A';
 
-    const transporter = nodemailer.createTransport({
-      host: config.smtp.host,
-      port: config.smtp.port,
-      secure: config.smtp.secure,
-      auth: {
-        user: config.smtp.user,
-        pass: config.smtp.pass,
-      },
-      connectionTimeout: 5000,
-      greetingTimeout: 5000,
-      socketTimeout: 5000,
-    });
-
-    const mailOptions = {
-      from: `"${fullName}" <${config.smtp.from}>`,
-      to: 'sales@british-chocolate.com',
+    const result = await sendEmailOrLogDev({
+      fromName: fullName,
       replyTo: email,
       subject: `New Corporate/Event Inquiry - ${fullName}`,
-      text: `You have received a new Inquiry:
-
-Name: ${fullName}
-Phone: ${phone}
-Email: ${email}
-Gifting Method: ${giftingType}
-Location: ${location || 'N/A'}
-Budget: ${budget || 'N/A'}
-
-Story or Background:
-${details || 'N/A'}
-`,
+      text: `You have received a new Inquiry:\n\nName: ${fullName}\nPhone: ${phone}\nEmail: ${email}\nGifting Method: ${giftingType}\nLocation: ${location || 'N/A'}\nBudget: ${budget || 'N/A'}\n\nStory or Background:\n${details || 'N/A'}\n`,
       html: `
         <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; padding: 20px; border-radius: 8px;">
           <h2 style="color: #4A3E3D; border-bottom: 2px solid #D4A373; padding-bottom: 10px;">New Corporate/Event Inquiry</h2>
-          <p><strong>Name:</strong> ${fullName}</p>
-          <p><strong>Phone:</strong> ${phone}</p>
-          <p><strong>Email:</strong> <a href="mailto:${email}">${email}</a></p>
-          <p><strong>Gifting Method:</strong> ${giftingType}</p>
-          <p><strong>Location:</strong> ${location || 'N/A'}</p>
-          <p><strong>Budget:</strong> ${budget || 'N/A'}</p>
+          <p><strong>Name:</strong> ${safeName}</p>
+          <p><strong>Phone:</strong> ${safePhone}</p>
+          <p><strong>Email:</strong> <a href="mailto:${safeEmail}">${safeEmail}</a></p>
+          <p><strong>Gifting Method:</strong> ${safeGifting}</p>
+          <p><strong>Location:</strong> ${safeLocation}</p>
+          <p><strong>Budget:</strong> ${safeBudget}</p>
           <p><strong>Story or Background:</strong></p>
           <blockquote style="background: #f9f9f9; border-left: 5px solid #D4A373; margin: 1.5em 10px; padding: 10px 20px; font-style: italic;">
-            ${details ? details.replace(/\n/g, '<br />') : 'N/A'}
+            ${safeDetails}
           </blockquote>
           <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
           <p style="font-size: 0.8em; color: #888;">This email was sent from the Inquiry form on British Chocolate.</p>
         </div>
       `,
-    };
+      devLog: `--- INQUIRY FORM SUBMISSION ---\nTo: sales@british-chocolate.com\nFrom: ${email}\nName: ${fullName}\nPhone: ${phone}\nGifting Method: ${giftingType}\nLocation: ${location || 'N/A'}\nBudget: ${budget || 'N/A'}\nStory/Details: ${details || 'N/A'}\n---------------------------------`,
+    });
 
-    try {
-      await transporter.sendMail(mailOptions);
-      logger.info(`Email successfully sent to sales@british-chocolate.com for submission by ${fullName}`);
-    } catch (mailError) {
-      logger.error(`SMTP send failed for submission by ${fullName}, submission logged fallback:`, mailError);
-    }
-
+    logger.info(`Inquiry submission processed (${result}) for ${fullName}`);
     res.status(200).json({
       status: 'success',
-      message: 'Your inquiry has been successfully submitted.',
+      message: result === 'logged'
+        ? 'Inquiry received successfully (logged in development mode)'
+        : 'Your inquiry has been successfully submitted.',
     });
   } catch (error) {
     logger.error('Error handling inquiry submission:', error);
